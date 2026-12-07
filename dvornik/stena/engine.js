@@ -1,4 +1,4 @@
-/* Дворник · engine.js v0.1.4-draft · 06.11.2026 (причина раскладки why и проект задачи в документе стены — для карточки «к задаче»)
+/* Дворник · engine.js v0.1.5-draft · 07.12.2026 (прошедший дедлайн — вопрос владельцу, а не перегруз на сегодня; «без даты» действует и при прошедшем дедлайне)
    Планировщик стены: чистая функция plan(data, graph) → раскладка. Без сети, без DOM, без часов:
    «сегодня» приходит во входе. Спецификация — sinapsy/dvornik/SPEC.md §3–5; проверяет результат check.js.
    Дом — Dem-i-urge/sinapsy/dvornik/stena/engine.js; опубликованный файл стены — проекция.
@@ -6,7 +6,7 @@
    В браузере: глобальный DvornikEngine, граф — глобальный SinapsyGraph. */
 (function(root,factory){ if(typeof module==="object"&&module.exports)module.exports=factory(); else root.DvornikEngine=factory(); })(typeof self!=="undefined"?self:this,function(){
   "use strict";
-  const VERSION="0.1.4";
+  const VERSION="0.1.5";
 
   /* ---------- параметры по умолчанию (SPEC §3.1, §3.5, §4); meta/params стены их перекрывает ---------- */
   const DEFAULTS={
@@ -85,6 +85,11 @@
       deadline:dateOnly(t.deadline), planned:dateOnly(t.planned), spheres:t.spheres||[], projects:t.projects||[]}));
     const byTask=new Map(tasks.map(t=>[t.id,t]));
     const ownerUndated=new Set(data.ownerUndated||[]);   // «в точку» по решению владельца (из журнала)
+    // прошедший дедлайн (решение 07.12.2026, Б): уже не жёсткая рамка, а вопрос владельцу «дата / без даты / снять»;
+    // вопрос закрыт любым ответом в журнале (act «дедлайн прошёл»), данным после этого дедлайна; новый дедлайн в Notion — новая рамка
+    const lapsedAnswered=new Map(); for(const l of (data.log||[]))if(l.act==="дедлайн прошёл"&&l.answer&&l.date){const p=lapsedAnswered.get(l.task);if(!p||l.date>p)lapsedAnswered.set(l.task,l.date)}
+    const lapsedOf=t=>t.deadline&&t.deadline<start?t.deadline:null;
+    const lapsedOpen=t=>{const L=lapsedOf(t);if(!L)return false;const a=lapsedAnswered.get(t.id);return !(a&&a>L)};
     const est=data.estimates||{};                          // предложения Дворника из журнала: {hours, bg:{attention,heavy}}
 
     /* --- обучение (§3.4): коэффициент часов по журналу; стартовый ряд «план → факт» по истории --- */
@@ -161,7 +166,7 @@
 
     /* --- срочность: собственный дедлайн или закреплённая владельцем будущая плановая дата,
            переданная вверх по графу шагам-предшественникам (внутренняя величина, в Notion не пишется) --- */
-    const own=t=>{let d=t.deadline; if(t.planned&&t.planned>=start)d=d&&d<t.planned?d:t.planned; return d};
+    const own=t=>{let d=lapsedOf(t)?null:t.deadline; if(t.planned&&t.planned>=start)d=d&&d<t.planned?d:t.planned; return d};
     const due=new Map(tasks.map(t=>[t.id,own(t)]));
     const succTasks=new Map(tasks.map(t=>[t.id,[]])); for(const [id,s] of preTasks)for(const p of s)succTasks.get(p).push(id);
     // распространение: пока меняется (граф шагов ацикличен вне кругов; ограничение итераций — страховка)
@@ -213,12 +218,13 @@
     function putBucket(b,t,pool){b.tasks.push(t.id);b.load[pool]=r1(b.load[pool]+t.h);placed.set(t.id,{where:b.type,start:b.start,pool})}
 
     function place(t){
-      if(ownerUndated.has(t.id)&&!t.deadline){placed.set(t.id,{where:"none",why:"бэклог: без даты по вашему решению"});undated.push(t.id);return}
-      const D=t.deadline, pool=t.merkor?"merkor":"own";
+      const L=lapsedOf(t);
+      if(ownerUndated.has(t.id)&&(!t.deadline||L)){placed.set(t.id,{where:"none",why:"бэклог: без даты по вашему решению"});undated.push(t.id);return}
+      const D=L?null:t.deadline, pool=t.merkor?"merkor":"own";
       let floor=start, floorBy=null; for(const p of preTasks.get(t.id)){const s=slotStart(placed.get(p));if(s&&s>floor){floor=s;floorBy=p}}
       // причина раскладки (why) — для карточки задачи на стене: почему она стоит именно здесь
-      const was=!t.planned?"даты не было":t.planned<start?"плановая дата "+t.planned+" прошла":floorBy&&t.planned<floor?"раньше предшественника нельзя":
-        D&&t.planned>D?"плановая дата позже дедлайна":dayIx.has(t.planned)?"в день "+t.planned+" нет места":"";
+      const was=(L?"дедлайн "+L+" прошёл; ":"")+(!t.planned?"даты не было":t.planned<start?"плановая дата "+t.planned+" прошла":floorBy&&t.planned<floor?"раньше предшественника нельзя":
+        D&&t.planned>D?"плановая дата позже дедлайна":dayIx.has(t.planned)?"в день "+t.planned+" нет места":"");
       const after=floorBy?" после «"+((byTask.get(floorBy)||{}).title||floorBy)+"»":"";
       const why=w=>{const x=placed.get(t.id);if(x)x.why=w};
       const okDay=d=>d.date>=floor&&(!t.merkor||d.office);
@@ -263,7 +269,7 @@
     const nm=id=>(byTask.get(id)||{}).title||id;
     const where=pl=>pl.where==="day"?pl.date:pl.where==="none"?"без даты":(pl.where==="week"?"неделя с ":"месяц с ")+pl.start;
     const moves=[];
-    for(const t of tasks){const pl=placed.get(t.id); if(pl.where==="none")continue;
+    for(const t of tasks){const pl=placed.get(t.id); if(pl.where==="none"||lapsedOpen(t))continue;
       const newDate=pl.where==="day"?pl.date:null;
       if(t.planned===newDate)continue;
       if(pl.where!=="day"&&t.planned&&t.planned>=start){const b=buckets.find(b=>b.start===pl.start);if(b&&b.start<=t.planned&&t.planned<=b.end)continue}
@@ -279,7 +285,11 @@
     const synAsk=tasks.filter(t=>!t.node).map(t=>({task:t.id,title:t.title,field:"Синапс",from:null,to:null,reason:"задача без точки"}));
     const over=overloads.map(o=>o.type==="день"?{field:null,reason:`перегруз ${o.date}: ${o.load} ч при ёмкости ${o.cap} ч`}:
       {task:o.task,title:nm(o.task),field:null,reason:`дедлайн ${o.deadline}: ${o.reason}`});
-    const all=[...over,...moves,...hoursAsk,...synAsk];
+    // прошедший дедлайн без решения — отдельная позиция над переносами (внешние сроки не прячутся в общий список)
+    const lapsedAsk=tasks.filter(t=>lapsedOpen(t)&&placed.get(t.id).where!=="none").sort((a,b)=>b.score-a.score).map(t=>{const pl=placed.get(t.id);
+      return {task:t.id,title:t.title,field:"Плановая дата",from:t.planned,to:pl.where==="day"?pl.date:null,slot:where(pl),
+        reason:`дедлайн ${t.deadline} прошёл — дата, «без даты» или «снять»`,act:"дедлайн прошёл",score:t.score}});
+    const all=[...over,...lapsedAsk,...moves,...hoursAsk,...synAsk];
 
     /* --- верхние N открытых точек по баллу — калибровка весов (§7 п. 6); шагов может не быть --- */
     const top=nodes.filter(n=>g.isOpen(n)).map(n=>({node:n.id,title:n.title,...nodeScore(n),steps:(tasksOfNode.get(n.id)||[]).length}))

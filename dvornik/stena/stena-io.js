@@ -1,4 +1,4 @@
-/* Дворник · stena-io.js v0.1-draft · 29.10.2026
+/* Дворник · stena-io.js v0.1.2-draft · 07.12.2026 (позиция несёт act движка — «дедлайн прошёл»; счёт недель без ответа и блок «висят»; ответ «оставить»)
    Мост между задачей по расписанию «Дворник» и хранилищем стены: всё, что в прогоне считается,
    а не решается, — здесь, чтобы модель не перекладывала поля руками. Сеть не трогает.
    Дом — Dem-i-urge/sinapsy/dvornik/stena/stena-io.js; опубликованный рядом со стеной файл — проекция.
@@ -31,7 +31,9 @@ const doc=f=>fs.existsSync(f)?J(f):null;
 const die=(m,c=2)=>{console.error(m);process.exit(c)};
 const openOf=input=>(input.tasks||[]).filter(t=>t.status!=="Done");   // вход движка — только открытые; страховка от чужого входа
 const FIELD_SUFFIX={"Плановая дата":"d","Синапс":"s","Трудоёмкость, ч":"h"};
-const ANSWERS=["принял","поправил","отклонил","в точку","без даты","снять"];
+const ANSWERS=["принял","поправил","отклонил","в точку","без даты","снять","оставить"];
+// позиция плановой даты, висевшая без ответа столько прогонов подряд, уходит в блок «висят» (решение 07.12.2026, Б)
+const STALE_AFTER=3;
 
 /* SQL-выгрузка в формате adapt.js: одна строка, поля ¦, строки ‖ */
 function rowsOf(file){const d=J(file);const r=(d.results||d)[0];const rows=r.rows?r.rows.split("‖"):[];
@@ -69,13 +71,22 @@ function mode(db,input){
 /* ---------- позиции понедельника (§5 п. 4): перегрузы — справкой, остальное — по номерам ---------- */
 function positions(input,plan){
   const T=new Map(plan.tasks.map(t=>[t.id,t]));
-  const info=[], items=[];
+  // недели без ответа: прошлые прогоны подряд, где позиция по той же задаче и полю осталась без ответа, плюс этот
+  const hist=new Map(); for(const l of (input.log||[])){if(!l.task||!l.field||!l.date||l.date>=plan.today)continue;
+    const k=l.task+"|"+l.field;if(!hist.has(k))hist.set(k,new Map());const m=hist.get(k);m.set(l.date,(m.get(l.date)||false)||!!l.answer)}
+  const weeksOf=(task,field)=>{const m=hist.get(task+"|"+field);if(!m)return 1;let n=0;
+    for(const d of [...m.keys()].sort().reverse()){if(m.get(d))break;n++}return n+1};
+  const info=[], raw=[];
   for(const p of plan.proposals.top){
     if(!p.field){info.push(p.reason+(p.title?" · «"+p.title+"»":""));continue}
     const t=T.get(p.task)||{};
-    items.push({n:items.length+1,task:p.task,title:p.title||t.title,field:p.field,was:p.from||null,proposed:p.to||null,
-      slot:p.slot||null,reason:p.reason,sphere:(t.spheres||[])[0]||null,act:p.field==="Плановая дата"&&!p.to?"в точку":"предложение"});
+    raw.push({weeks:weeksOf(p.task,p.field),task:p.task,title:p.title||t.title,field:p.field,was:p.from||null,proposed:p.to||null,
+      slot:p.slot||null,reason:p.reason,sphere:(t.spheres||[])[0]||null,act:p.act||(p.field==="Плановая дата"&&!p.to?"в точку":"предложение")});
   }
+  // порядок треда: прошедшие дедлайны, затем «висят», затем остальное; номера — по этому порядку
+  const blk=it=>it.act==="дедлайн прошёл"?0:it.field==="Плановая дата"&&it.weeks>STALE_AFTER?1:2;
+  const items=raw.map((it,i)=>({it,i,b:blk(it)})).sort((a,b)=>a.b-b.b||a.i-b.i)
+    .map(({it,b},k)=>({n:k+1,...it,...(b===1?{stale:true}:{})}));
   return {mode:"понедельник",today:plan.today,info,items};
 }
 
@@ -128,16 +139,20 @@ function show(pos,input){
   const node=new Map((input.nodes||[]).map(n=>[n.id,n.title]));
   const D=s=>s?s.slice(8,10)+"."+s.slice(5,7):"—";
   const line=it=>{const head=`${it.n}. «${it.title}»`;
-    if(it.field==="Плановая дата")return `${head}: ${D(it.was)} → ${it.proposed?D(it.proposed):"в точку ("+(it.slot||"дальний горизонт")+")"} — ${it.reason}`;
-    if(it.field==="Трудоёмкость, ч")return `${head}: часы — ${it.proposed!=null?"предлагаю "+it.proposed+" ч":"оцени"} — ${it.reason}`;
-    if(it.field==="Синапс")return `${head}: точка — ${it.proposed?"«"+(node.get(it.proposed)||it.proposed)+"»":"не нашёл, подскажи"} — ${it.reason}`;
+    const wk=it.weeks>=2?` · ${it.weeks}-я неделя без ответа`:"";
+    if(it.field==="Плановая дата")return `${head}: ${D(it.was)} → ${it.proposed?D(it.proposed):"в точку ("+(it.slot||"дальний горизонт")+")"} — ${it.reason}${wk}`;
+    if(it.field==="Трудоёмкость, ч")return `${head}: часы — ${it.proposed!=null?"предлагаю "+it.proposed+" ч":"оцени"} — ${it.reason}${wk}`;
+    if(it.field==="Синапс")return `${head}: точка — ${it.proposed?"«"+(node.get(it.proposed)||it.proposed)+"»":"не нашёл, подскажи"} — ${it.reason}${wk}`;
     return head};
   const out=[...pos.info];
   if(pos.mode==="разбор")for(const g of pos.groups){out.push("",`Группа ${g.group} · ${g.name} · ${g.n}`);
     for(const it of pos.items.filter(i=>i.group===g.group&&typeof i.n==="number"))out.push(line(it));
     const gs=pos.items.filter(i=>i.group===g.group&&i.n==="Г"+g.group);
     if(gs.length)out.push(`Г${g.group}. Точка для ${gs.length} задач группы без точки: ${gs[0].proposed?"«"+(node.get(gs[0].proposed)||gs[0].proposed)+"»":"не нашёл, подскажи"}`)}
-  else{if(pos.items.length)out.push("");for(const it of pos.items)out.push(line(it))}
+  else{const st=pos.items.filter(i=>i.stale), first=pos.items.filter(i=>!i.stale&&i.act==="дедлайн прошёл"), rest=pos.items.filter(i=>!i.stale&&i.act!=="дедлайн прошёл");
+    if(first.length){out.push("");for(const it of first)out.push(line(it))}
+    if(st.length){out.push("",`Висят без ответа больше ${STALE_AFTER} недель — решить судьбу: «N снять» · «N без даты» · «оставить N»`);for(const it of st)out.push(line(it))}
+    if(rest.length){out.push("");for(const it of rest)out.push(line(it))}}
   return out.join("\n");
 }
 
@@ -152,6 +167,7 @@ function apply(pos,ans,today,versions){
     if(!ANSWERS.includes(a.answer)){bad.push(it.n+": непонятный ответ «"+a.answer+"»");continue}
     let set=null, final=null;
     if(a.answer==="снять"){set={"Статус":"Done","Дата выполнения":today,"Снято":true}}
+    else if(a.answer==="оставить"){/* Notion не трогаем; ответ в журнале обнуляет счёт недель без ответа */}
     else if(it.field==="Плановая дата"){
       if(a.answer==="принял")final=it.proposed;
       else if(a.answer==="поправил"){if(!/^\d{4}-\d\d-\d\d$/.test(a.value||"")){bad.push(it.n+": дата не ГГГГ-ММ-ДД");continue}final=a.value}

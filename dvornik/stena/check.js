@@ -1,4 +1,4 @@
-/* Дворник · check.js v0.1-draft · 27.10.2026
+/* Дворник · check.js v0.1.1-draft · 07.12.2026 (инвариант 3: прошедший дедлайн — вопрос владельцу, не рамка)
    Проверяющий: инварианты SPEC §8 над раскладкой engine.js. Отдельный код с чистым входом:
    ничего не берёт из engine.js и graph.js — графы, офисные дни и суммы считает сам.
    Дом — Dem-i-urge/sinapsy/dvornik/stena/check.js.
@@ -6,7 +6,7 @@
    Не прошёл — публикации нет и записи в Notion нет (SPEC §5 п. 2, §12). */
 (function(root,factory){ if(typeof module==="object"&&module.exports)module.exports=factory(); else root.DvornikCheck=factory(); })(typeof self!=="undefined"?self:this,function(){
   "use strict";
-  const VERSION="0.1";
+  const VERSION="0.1.1";
   const INV={
     DEP:"1 · шаг не раньше шага точки, от которой зависит",
     MERKOR:"2 · Меркор только на офисный день",
@@ -97,7 +97,7 @@
       if(free)add("MERKOR",`задача Меркора стоит дома (${p.date}), а в офисный день до дедлайна место есть`,{task:t.id});}
 
     /* ---------- 3 · дедлайн ---------- */
-    for(const t of open){const dl=day(t.deadline); if(!dl)continue; const s=slot(t.id);
+    for(const t of open){const dl=day(t.deadline); if(!dl||dl<(plan.today||""))continue; const s=slot(t.id);
       if(!s){add("DEADLINE","задача с дедлайном без места",{task:t.id});continue}
       if(s>dl&&!overDl.has(t.id))add("DEADLINE",`стоит ${s} при дедлайне ${dl} и не в перегрузах`,{task:t.id});}
 

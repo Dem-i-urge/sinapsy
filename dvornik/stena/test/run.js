@@ -36,9 +36,21 @@ run("журнал переписан","7",(p,lg)=>{lg.newLog[0]={...lg.newLog[0]
   inp.tasks.push(T2(31,{title:"Закреп после прошедшего дедлайна",hours:1,planned:"2026-11-02",deadline:"2026-10-30"}),
                  T2(32,{title:"Закреп после будущего дедлайна",hours:1,planned:"2026-11-10",deadline:"2026-11-06"}));
   const p=E.plan(inp,G), r=C.check(inp,p,{prevLog:clone(prevLog),newLog:[...clone(prevLog),...p.logAppend]});
-  const o31=p.overloads.some(o=>o.task===tid(31)), at32=(p.placements[tid(32)]||{}).date;
-  rows.push({name:"движок: закреп за дедлайном",expect:"чисто",pass:r.ok&&o31&&at32&&at32<="2026-11-06",
-    got:(r.violations.map(v=>v.inv.slice(0,1)+": "+v.msg).join(" | ")||"—")+` · 31 в перегрузах: ${o31} · 32 стоит ${at32}`,counts:r.counts})}
+  // engine 0.1.5 (решение 07.12.2026, Б): прошедший дедлайн — не перегруз, а позиция «дедлайн прошёл»
+  const o31=p.overloads.some(o=>o.task===tid(31)), q31=p.proposals.all.some(x=>x.task===tid(31)&&x.act==="дедлайн прошёл"), at32=(p.placements[tid(32)]||{}).date;
+  rows.push({name:"движок: закреп за дедлайном",expect:"чисто",pass:r.ok&&!o31&&q31&&at32&&at32<="2026-11-06",
+    got:(r.violations.map(v=>v.inv.slice(0,1)+": "+v.msg).join(" | ")||"—")+` · 31 в перегрузах: ${o31} · 31 вопросом: ${q31} · 32 стоит ${at32}`,counts:r.counts})}
+// прошедший дедлайн: ответ в журнале закрывает вопрос; «без даты» уводит в бэклог (engine 0.1.5)
+{const inp=clone(input);
+  inp.tasks.push(T2(33,{title:"Прошёл, отвечено",hours:1,deadline:"2026-10-30"}),T2(34,{title:"Прошёл, без даты",hours:1,deadline:"2026-10-30"}));
+  inp.log=[...(inp.log||[]),{id:"a",task:tid(33),date:"2026-10-31",field:"Плановая дата",act:"дедлайн прошёл",answer:"принял"},
+    {id:"b",task:tid(34),date:"2026-10-31",field:"Плановая дата",act:"дедлайн прошёл",answer:"без даты"}];
+  inp.ownerUndated=[...(inp.ownerUndated||[]),tid(34)];
+  const p=E.plan(inp,G), r=C.check(inp,p,{prevLog:clone(prevLog),newLog:[...clone(prevLog),...p.logAppend]});
+  const q33=p.proposals.all.some(x=>x.task===tid(33)&&x.act==="дедлайн прошёл"), w34=(p.placements[tid(34)]||{}).where;
+  const ov=p.overloads.some(o=>o.task===tid(33)||o.task===tid(34));
+  rows.push({name:"движок: прошедший дедлайн решён",expect:"чисто",pass:r.ok&&!q33&&w34==="none"&&!ov,
+    got:(r.violations.map(v=>v.inv.slice(0,1)+": "+v.msg).join(" | ")||"—")+` · 33 вопросом: ${q33} · 34: ${w34} · в перегрузах: ${ov}`,counts:r.counts})}
 
 for(const r of rows)console.log(`${r.pass?"да ":"НЕТ"} · ${r.name.padEnd(36)} · ждали: ${r.expect.padEnd(12)} · поймано: ${r.got}`);
 console.log("\nконтроль (заведомо ненулевые на наборе):",JSON.stringify(rows[0].counts));
