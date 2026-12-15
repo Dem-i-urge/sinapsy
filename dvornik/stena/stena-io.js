@@ -1,17 +1,24 @@
-/* Дворник · stena-io.js v0.1.2-draft · 07.12.2026 (позиция несёт act движка — «дедлайн прошёл»; счёт недель без ответа и блок «висят»; ответ «оставить»)
+/* Дворник · stena-io.js v0.1.3-draft · 15.12.2026 (хранилище приходит снимком, журнал Дворника — файлом data/log.json: команды db, svezhest, journal)
    Мост между задачей по расписанию «Дворник» и хранилищем стены: всё, что в прогоне считается,
    а не решается, — здесь, чтобы модель не перекладывала поля руками. Сеть не трогает.
    Дом — Dem-i-urge/sinapsy/dvornik/stena/stena-io.js; опубликованный рядом со стеной файл — проекция.
 
-   <db> — папка, куда задача сохранила хранилище стены (ArtifactData list/get с out_dir):
-          <db>/log/<id>.json, <db>/meta/params.json, <db>/meta/razbor.json (два последних — если есть).
+   <db> — папка с журналом и параметрами стены: <db>/log/<id>.json, <db>/meta/params.json, <db>/meta/razbor.json.
+          Собирает её команда db из двух источников: снимок хранилища (snimok.js unpack) — строки до 0.1.5 и строки
+          кнопок стены; data/log.json — строки, которые Дворник пишет с 0.1.5. Одна строка живёт только в одном из них.
+
+   node stena-io.js db <снимок-dir> <log.json | -> <db>       → собрать <db>; «-» — файла журнала ещё нет (первый прогон 0.1.5)
+   node stena-io.js svezhest <snimok.json> <документов> <изменено>
+                                                              → строка паспорта о свежести снимка: счёт хранилища (db_usage) и число правок после него
+   node stena-io.js journal <log.json | -> <writes.json> <новый log.json>
+                                                              → журнал-файл с дописанными строками (set) или ответами (update); прежние строки не меняет
 
    node stena-io.js in <db>                                   → stena.json для adapt.js (log, ownerUndated, estimates, params)
    node stena-io.js mode <db> <input.json>                    → JSON {mode, razbor}: «разбор», пока первый разбор завала не закончен (SPEC §6), иначе «понедельник»
    node stena-io.js positions <input.json> <plan.json>        → positions.json понедельника: верхние позиции раскладки (SPEC §5 п. 4)
    node stena-io.js groups <input.json> <plan.json> <projects.json> <db> [групп=4]
                                                               → positions.json разбора: группы по проектам до 25 позиций (SPEC §6)
-   node stena-io.js entries <positions.json> <out> [fill.json] → <out>/<id>.json — документы журнала, <out>/writes.json — записи для ArtifactData batch (по 50 за вызов),
+   node stena-io.js entries <positions.json> <out> [fill.json] → <out>/<id>.json — документы журнала, <out>/writes.json — записи для команды journal,
                                                                 <out>/positions.json — позиции с предложениями модели из fill.json
    node stena-io.js show <positions.json> <input.json>        → текст треда
    node stena-io.js apply <positions.json> <answers.json> <today> [versions.json]
@@ -40,6 +47,39 @@ function rowsOf(file){const d=J(file);const r=(d.results||d)[0];const rows=r.row
   if(+r.n!==rows.length)throw new Error(`${path.basename(file)}: n=${r.n}, строк ${rows.length} — выгрузка неполная`);return rows.map(x=>x.split("¦"))}
 const openRows=f=>new Map(rowsOf(f).map(x=>[x[0],{status:x[2]||"Not started",synapse:x[5]||null,hours:x[6]===""?null:+x[6],planned:day(x[8]),deadline:day(x[9])}]));
 const doneRows=f=>new Map(rowsOf(f).map(x=>[x[0],{done:day(x[2]),removed:x[3]==="__YES__"}]));
+
+/* ---------- хранилище: снимок + журнал-файл ---------- */
+const rowsFile=f=>f&&f!=="-"?J(f):[];
+function buildDb(snap,logFile,db){
+  if(!fs.existsSync(path.join(snap,"log"))||!fs.existsSync(path.join(snap,"meta","params.json")))throw new Error("в снимке стены нет журнала или meta/params — это не снимок стены");
+  fs.rmSync(db,{recursive:true,force:true}); fs.mkdirSync(path.join(db,"log"),{recursive:true});
+  fs.cpSync(path.join(snap,"meta"),path.join(db,"meta"),{recursive:true}); fs.cpSync(path.join(snap,"log"),path.join(db,"log"),{recursive:true});
+  const own=rowsFile(logFile), base=docs(path.join(snap,"log")).length;
+  for(const {id,...d} of own){const f=path.join(db,"log",id+".json");if(!/^[\w-]+$/.test(id||"")||fs.existsSync(f))throw new Error("строка журнала-файла повторяется или без id: "+id);W(f,d)}
+  return {snapshot:base,file:own.length,total:base+own.length};
+}
+// кроме документов снимка в хранилище лежат три служебных: у карты meta/audit, meta/zaodno, meta/snimok;
+// у стены plan/current (прежний дом раскладки), meta/snapshot-2026-11-06, meta/snimok
+const SERVICE_DOCS=3;
+function freshness(s,total,changed){
+  const t=new Date(Date.parse(s.at)+3*3600e3).toISOString(), when=t.slice(8,10)+"."+t.slice(5,7)+" "+t.slice(11,16)+" МСК";
+  const name=s.src==="karta"?"карты":"стены", diff=+total-s.n-SERVICE_DOCS, bad=[];
+  if(![total,changed].every(x=>/^\d+$/.test(String(x))))throw new Error("svezhest: нужны два числа");
+  if(+changed)bad.push("изменено после него "+changed); if(diff)bad.push("счёт документов расходится на "+Math.abs(diff));
+  return `Снимок ${name}: ${when}, документов ${s.n} · `+(bad.length?`${bad.join(", ")} — открой страницу ${name}, подожди минуту и напиши «ещё раз»`:"свежий");
+}
+/* журнал только дописывается: set — новая строка, update — ответ в строку без ответа */
+function journal(old,writes){
+  const rows=old.map(r=>({...r})), by=new Map(rows.map(r=>[r.id,r])); let added=0, answered=0;
+  for(const w of writes){
+    if(w.op==="set"){if(by.has(w.doc_id))throw new Error("строка уже в журнале (второй прогон за день?): "+w.doc_id);
+      const r={id:w.doc_id,...J(w.file_path)};rows.push(r);by.set(r.id,r);added++}
+    else if(w.op==="update"){const r=by.get(w.doc_id);if(!r)throw new Error("ответ на строку, которой нет в журнале-файле: "+w.doc_id);
+      if(r.answer)throw new Error("на строку уже ответили: "+w.doc_id);
+      const {answer,final,answeredAt}=w.data;Object.assign(r,{answer,final,answeredAt});answered++}
+    else throw new Error("неизвестная запись: "+w.op)}
+  return {rows,added,answered};
+}
 
 /* ---------- журнал → вход движка ---------- */
 function stenaIn(db){
@@ -222,6 +262,10 @@ if(require.main===module){
   const [cmd,...a]=process.argv.slice(2);
   try{
     switch(cmd){
+      case "db": console.log(JSON.stringify(buildDb(a[0],a[1],a[2]))); break;
+      case "svezhest": console.log(freshness(J(a[0]),a[1],a[2])); break;
+      case "journal": {const r=journal(rowsFile(a[0]),J(a[1]));fs.mkdirSync(path.dirname(path.resolve(a[2])),{recursive:true});
+        fs.writeFileSync(a[2],"["+r.rows.map(x=>"\n"+JSON.stringify(x)).join(",")+"\n]\n");console.log(JSON.stringify({rows:r.rows.length,added:r.added,answered:r.answered}));break}
       case "in": process.stdout.write(JSON.stringify(stenaIn(a[0]))); break;
       case "mode": console.log(JSON.stringify(mode(a[0],J(a[1])))); break;
       case "positions": process.stdout.write(JSON.stringify(positions(J(a[0]),J(a[1])),null,1)); break;
@@ -232,8 +276,8 @@ if(require.main===module){
         console.log(JSON.stringify({changes:r.changes.length,logWrites:r.logWrites.length,bad:r.bad}));if(r.bad.length)process.exit(1);break}
       case "verify": {const r=verify(J(a[0]),openRows(a[1]),openRows(a[2]),doneRows(a[3]));console.log(JSON.stringify(r,null,1));process.exit(r.ok?0:1)}
       case "verify-log": {const r=verifyLog(a[0],a[1],J(a[2]));console.log(JSON.stringify(r,null,1));process.exit(r.ok?0:1)}
-      default: die("команды: in · mode · positions · groups · entries · show · apply · verify · verify-log");
+      default: die("команды: db · svezhest · journal · in · mode · positions · groups · entries · show · apply · verify · verify-log");
     }
   }catch(e){die("stena-io: "+e.message)}
 }
-module.exports={stenaIn,mode,positions,groups,entries,show,apply,verify,verifyLog};
+module.exports={buildDb,freshness,journal,stenaIn,mode,positions,groups,entries,show,apply,verify,verifyLog};

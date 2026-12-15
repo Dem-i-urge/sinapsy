@@ -1,9 +1,9 @@
-/* Дворник · adapt.js v0.1-draft · 27.10.2026
+/* Дворник · adapt.js v0.1-draft · 27.10.2026 · ред. 15.12.2026 (источник nodes — снимок карты; код тот же)
    Собирает вход engine.js из выгрузок прогона. Сеть не трогает: файлы кладёт задача, прочитав источники.
    node adapt.js <dir> <today> > input.json, где в <dir>:
      open.json  — ответ SQL по открытым «Задачам» (запрос ниже, одна строка group_concat);
      done.json  — ответ SQL по закрытым (запрос ниже);
-     nodes/     — ArtifactData list nodes с out_dir (id — имя файла, а не поле тела: мель Лоции 27.10);
+     nodes/     — снимок карты, распакованный snimok.js (id — имя файла, а не поле тела: мель Лоции 27.10);
      spheres.json — meta/spheres карты ({list:[…]});
      calendar.json — [{kind, start, end, away?}] — события уже разобраны декодером Диспетчерской:
        kind ∈ office | session_online | session_inperson | other; имена встреч сюда не попадают (клиника).

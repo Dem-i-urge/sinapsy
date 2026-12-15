@@ -1,8 +1,8 @@
 <title>Стена Дворника</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<!-- Дворник · стена (А3) · index.html v0.4-draft · 18.11.2026 — оформление «Двор до рассвета» и кнопка «к задаче».
+<!-- Дворник · стена (А3) · index.html v0.5-draft · 15.12.2026 — раскладка и журнал Дворника из файлов data/, снимок хранилища ассетом (snimok.js).
      Дом — Dem-i-urge/sinapsy/dvornik/stena/index.html; артефакт claude.ai — проекция.
-     Рисует документ plan/current из хранилища стены (его пишет задача «Дворник»: engine.wall()). Схема данных v0.3 не менялась.
+     Рисует data/plan.json — файл рядом со страницей (его публикует задача «Дворник»: engine.wall()). Схема данных v0.3 не менялась.
      Рядом опубликованы engine.js, check.js, adapt.js, dvornik.js и stena-io.js — их берёт задача по расписанию (SPEC §5 п. 2).
      Пишет страница только по кнопке владельца: Notion — «Плановая дата» (снять или вернуть) и «Трудоёмкость, ч» через его
      коннектор Notion; журнал стены — строка log/<задача>-<ГГГГММДД>-w<ЧЧММСС><d|h> с mode «стена». «Обсудить» спрашивает Claude,
@@ -227,6 +227,7 @@ footer code{font-family:var(--f-mono);font-size:12px}
   </footer>
 </div>
 
+<script src="snimok.js"></script>
 <script>
 (function(){
 "use strict";
@@ -257,6 +258,9 @@ const bondFor=px=>{const c=Math.max(8,px),w=100;
 
 let W=null, sel=null, logInfo=null, paramsDoc=null;
 // v0.3: возможности страницы и строки журнала, записанные кнопками стены
+// v0.5: раскладка и журнал Дворника лежат файлами data/plan.json и data/log.json, строки кнопок — в хранилище;
+// снимок хранилища (snimok.js) уходит ассетом — из него Дворник берёт строки кнопок и параметры
+let SNIMOK=null, snimokState=null;
 let DB=null, MCP=null, SAMPLE=null, wallRows=[], chat=null, cardMsg=null, busy=false;
 const projName={};   // проект: id → название (читается из Notion по открытию карточки)
 const NS="Notion";
@@ -296,7 +300,7 @@ async function logRow(row,suffix){
   const id=`${row.task}-${stamp}-w${hms}${suffix}`;
   const doc={...row,date:t.toISOString().slice(0,10),answeredAt:t.toISOString().slice(0,10),mode:"стена",src:"стена",at:new Date().toISOString()};
   await DB.doc("log/"+id).set(doc);
-  wallRows.push({...doc,id});
+  wallRows.push({...doc,id}); if(SNIMOK)SNIMOK.touch(3000);
 }
 async function act(kind,t,val){
   if(busy)return; busy=true; cardMsg={cls:"",text:"записываю…"}; render();
@@ -541,20 +545,32 @@ function render(){
     (W.notes&&W.notes.length)?el("p",{class:"note",text:"Заметки движка: "+W.notes.join("; ")}):null));
 
   const pa=W.params, src=paramsDoc?"meta/params":"по умолчанию движка";
-  $("#dbinfo").textContent=`Параметры (${src}): окно ${pa.window[0]}:00–${pa.window[1]}:00, дома на задачи ${Math.round(pa.homeShare*100)} %, в офисе на свои ${Math.round(pa.officeOwnShare*100)} %, тяжёлых прогонов в неделю ≤ ${pa.heavyPerWeek}. Журнал предложений: ${logInfo?`${logInfo.n} ${plural(logInfo.n,"строка","строки","строк")}, с ответом ${logInfo.answered}`:"пуст"}. Запись прогона — ${W.ranAt?new Date(W.ranAt).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК":"время не указано"}.`;
+  $("#dbinfo").textContent=`Параметры (${src}): окно ${pa.window[0]}:00–${pa.window[1]}:00, дома на задачи ${Math.round(pa.homeShare*100)} %, в офисе на свои ${Math.round(pa.officeOwnShare*100)} %, тяжёлых прогонов в неделю ≤ ${pa.heavyPerWeek}. Журнал предложений: ${logInfo?`${logInfo.n} ${plural(logInfo.n,"строка","строки","строк")}, с ответом ${logInfo.answered}`:"пуст"}. Запись прогона — ${W.ranAt?new Date(W.ranAt).toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК":"время не указано"}.`+(snimokState?snimokState.ok?" Снимок для Дворника: "+dShort(snimokState.at.slice(0,10))+", документов "+snimokState.n+".":" Снимок для Дворника не записан: "+snimokState.code+".":"");
 }
 
 async function start(){
   render();
   let db=null; try{db=await window.claude?.use?.("db")}catch(e){db=null}
   if(!db){$("#chips").replaceChildren(el("span",{class:"chip",text:"хранилище недоступно в этом просмотре"}));return}
-  db.doc("plan/current").onSnapshot(s=>{W=s.exists?s.data():null;
-    if(!W)$("#chips").replaceChildren(el("span",{class:"chip",text:"прогона ещё не было"}));render()},
-    e=>{$("#chips").replaceChildren(el("span",{class:"chip bad",text:"хранилище: "+(e&&e.code||"ошибка")}))});
   DB=db;
-  try{const q=await db.collection("log").get();const rows=q.docs.map(d=>({...d.data(),id:d.id}));
-    logInfo={n:q.size,answered:rows.filter(x=>x&&x.answer).length};
+  // раскладка: файл прогона; plan/current — прежний дом (до промпта 0.1.5), показывается только если он новее
+  const file=async p=>{try{const r=await fetch(p,{cache:"no-store"});return r.ok?await r.json():null}catch(e){return null}};
+  let planDoc=null, planErr=null; const planFile=await file("data/plan.json");
+  try{const s=await db.doc("plan/current").get();planDoc=s.exists?s.data():null}catch(e){planErr=e&&e.code||"ошибка"}
+  W=[planFile,planDoc].filter(Boolean).sort((a,b)=>String(b.ranAt||"").localeCompare(String(a.ranAt||"")))[0]||null;
+  if(!W)$("#chips").replaceChildren(el("span",{class:"chip"+(planErr?" bad":""),text:planErr?"хранилище: "+planErr:"прогона ещё не было"}));
+  render();
+  const readLog=async()=>{const at=new Date().toISOString(), q=await db.collection("log").get();return {at,rows:q.docs.map(d=>({...d.data(),id:d.id}))}};
+  try{const own=(await file("data/log.json"))||[], rows=(await readLog()).rows, all=[...rows,...own];
+    logInfo={n:all.length,answered:all.filter(x=>x&&x.answer).length};
     wallRows=rows.filter(x=>x&&x.mode==="стена").sort((a,b)=>String(a.date).localeCompare(String(b.date))||String(a.id).localeCompare(String(b.id)))}catch(e){logInfo=null}
+  (async()=>{let assets=null;try{assets=await window.claude.use("assets")}catch(e){}
+    if(!assets||!window.SinapsySnimok)return;
+    SNIMOK=SinapsySnimok.keeper({db,assets,src:"stena",onState:s=>{snimokState=s;if(W&&!busy)render()},
+      collect:async()=>{const {at,rows}=await readLog(), meta={};
+        for(const k of ["params","razbor"]){const m=await db.doc("meta/"+k).get();if(m.exists)meta[k]=m.data()}
+        return {at,docs:{log:Object.fromEntries(rows.map(({id,...d})=>[id,d])),meta}}}});
+    SNIMOK.touch(2000)})();
   // коннектор Notion и вопрос Claude — для кнопок карточки; null — кнопки записи выключены, раскладка видна как прежде
   try{MCP=await window.claude?.use?.("mcp")}catch(e){MCP=null}
   try{SAMPLE=await window.claude?.use?.("sample")}catch(e){SAMPLE=null}

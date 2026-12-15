@@ -1,4 +1,4 @@
-<!-- Синапсы v0.13-draft · 29.10.2026 (своя карта владельца; блок «Заодно» — связи от захода Плигина, принимает владелец; фильтры типа (проекты/задачи) и контекста (богатые/обычные); расчёты графа — общий файл graph.js, тот же у Дворника; ссылка на точку — адрес карты с #id; поиск с приближением; место новой точки — по уровню и сфере или там, куда смотришь; фильтры состояний и уровней; критическая цепь и узкие места; осиротевшие сферы; памятка «?» внутри карты; типы точек «Проект» и «Задача»; сверка с Notion — кнопкой или по пятницам задачей «Пятничная сверка»; «Позвать Архитектора» — аудит связей задачей «Архитектор по карте Синапсы», правки принимает владелец; зависимости и путь сигнала; заколдованные круги и их разрезание; «в работе» с остыванием и мягким лимитом; крепнущие связи; охват и связность; оформление «нейронная ночь») · дом: Dem-i-urge/sinapsy (C:\Users\ivasi\dev\sinapsy) · артефакт claude.ai — проекция, не дом -->
+<!-- Синапсы v0.14-draft · 15.12.2026 (снимок точек ассетом для Дворника — snimok.js; своя карта владельца; блок «Заодно» — связи от захода Плигина, принимает владелец; фильтры типа (проекты/задачи) и контекста (богатые/обычные); расчёты графа — общий файл graph.js, тот же у Дворника; ссылка на точку — адрес карты с #id; поиск с приближением; место новой точки — по уровню и сфере или там, куда смотришь; фильтры состояний и уровней; критическая цепь и узкие места; осиротевшие сферы; памятка «?» внутри карты; типы точек «Проект» и «Задача»; сверка с Notion — кнопкой или по пятницам задачей «Пятничная сверка»; «Позвать Архитектора» — аудит связей задачей «Архитектор по карте Синапсы», правки принимает владелец; зависимости и путь сигнала; заколдованные круги и их разрезание; «в работе» с остыванием и мягким лимитом; крепнущие связи; охват и связность; оформление «нейронная ночь») · дом: Dem-i-urge/sinapsy (C:\Users\ivasi\dev\sinapsy) · артефакт claude.ai — проекция, не дом -->
 <title>Синапсы</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -235,6 +235,7 @@ a:hover{color:#fff;text-decoration-color:#fff}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
 <script src="graph.js"></script>
+<script src="snimok.js"></script>
 <script>
 const DEFAULT_SPHERES=["Психопрактика","Призма","Меркор-ПРУФ","Творчество","ИИ и технологии","Обучение","Контент","Финансы","Личное","Хобби"];
 const today=new Date(); const TODAY=today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0")+"-"+String(today.getDate()).padStart(2,"0");
@@ -328,6 +329,8 @@ const ARCH_TASK="trig_01Vq1MhNqyBg8dS28MpeLLnZ", ARCH_WAIT_MIN=15;
 let audit=null;
 /* Заодно: предложения связей от захода Плигина (пишет Архитектор на «да» владельца), документ meta/zaodno */
 let zaodno=null;
+/* Снимок точек файлом для Дворника (snimok.js): уходит ассетом через минуту после последней правки */
+let snimok=null, nodesAt=null, spheresDoc=null;
 const KIND={drop_dep:"снять зависимость",to_link:"сделать смысловой связью",reverse_dep:"развернуть зависимость",add_dep:"добавить зависимость",note:"наблюдение"};
 
 /* --- хранилище --- */
@@ -890,11 +893,18 @@ if(document.fonts&&document.fonts.ready)document.fonts.ready.then(()=>render());
 render(); renderSide();
 (async()=>{
   try{db=window.claude?await window.claude.use("db"):null}catch(e){db=null}
+  if(db&&window.SinapsySnimok)(async()=>{let assets=null;try{assets=await window.claude.use("assets")}catch(e){}
+    if(!assets||readOnly)return;
+    snimok=SinapsySnimok.keeper({db,assets,src:"karta",
+      collect:()=>nodesAt&&spheresDoc&&nodes.length?{at:nodesAt,docs:{nodes:Object.fromEntries(nodes.map(({id,...d})=>[id,d])),meta:{spheres:spheresDoc}}}:null,
+      onState:s=>{if(!s.ok)console.warn("снимок карты не записан:",s.code)}});
+    snimok.touch(5000)})();
   if(!db){ready=true;render();renderSide();["bNew","bSpheres","bArch"].forEach(id=>$(id).disabled=true);return}
   db.doc("meta/audit").onSnapshot(s=>{audit=s.exists?s.data():null;if(!panel&&!selected)renderSide()},()=>{});
   db.doc("meta/zaodno").onSnapshot(s=>{zaodno=s.exists?s.data():null;if(!panel&&!selected)renderSide()},()=>{});
-  db.doc("meta/spheres").onSnapshot(s=>{const l=s.exists&&s.data().list;spheres=Array.isArray(l)&&l.length?l.slice():DEFAULT_SPHERES.slice();render();if(panel!=="spheres")renderSide()},e=>{flash={err:dbErr(e)};renderSide()});
+  db.doc("meta/spheres").onSnapshot(s=>{if(s.exists&&!(s.metadata&&s.metadata.fromCache)){spheresDoc=s.data();if(snimok)snimok.touch()}const l=s.exists&&s.data().list;spheres=Array.isArray(l)&&l.length?l.slice():DEFAULT_SPHERES.slice();render();if(panel!=="spheres")renderSide()},e=>{flash={err:dbErr(e)};renderSide()});
   db.collection("nodes").onSnapshot(s=>{nodes=s.docs.map(d=>({id:d.id,...d.data()}));ready=true;
+      if(!(s.metadata&&s.metadata.fromCache)){nodesAt=new Date().toISOString();if(snimok)snimok.touch()}
       if(selected&&!byId(selected))selected=null; render(); if(!panel)renderSide();
       if(!hashDone){hashDone=true;openFromHash()} },
     e=>{ready=true;flash={err:dbErr(e)};render();renderSide()});
