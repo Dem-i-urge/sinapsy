@@ -1,4 +1,4 @@
-/* Дворник · stena-io.js v0.1.3-draft · 15.12.2026 (хранилище приходит снимком, журнал Дворника — файлом data/log.json: команды db, svezhest, journal)
+/* Дворник · stena-io.js v0.1.4-draft · 16.12.2026 (новые строки журнала — только прогону понедельника либо со словом «живой»; 0.1.3 — хранилище снимком, журнал файлом: db, svezhest, journal)
    Мост между задачей по расписанию «Дворник» и хранилищем стены: всё, что в прогоне считается,
    а не решается, — здесь, чтобы модель не перекладывала поля руками. Сеть не трогает.
    Дом — Dem-i-urge/sinapsy/dvornik/stena/stena-io.js; опубликованный рядом со стеной файл — проекция.
@@ -10,8 +10,9 @@
    node stena-io.js db <снимок-dir> <log.json | -> <db>       → собрать <db>; «-» — файла журнала ещё нет (первый прогон 0.1.5)
    node stena-io.js svezhest <snimok.json> <документов> <изменено>
                                                               → строка паспорта о свежести снимка: счёт хранилища (db_usage) и число правок после него
-   node stena-io.js journal <log.json | -> <writes.json> <новый log.json>
-                                                              → журнал-файл с дописанными строками (set) или ответами (update); прежние строки не меняет
+   node stena-io.js journal <log.json | -> <writes.json> <новый log.json> [живой]
+                                                              → журнал-файл с дописанными строками (set) или ответами (update); прежние строки не меняет.
+                                                                Строки прогона не за понедельник пишутся только со словом «живой» (решение 16.12.2026)
 
    node stena-io.js in <db>                                   → stena.json для adapt.js (log, ownerUndated, estimates, params)
    node stena-io.js mode <db> <input.json>                    → JSON {mode, razbor}: «разбор», пока первый разбор завала не закончен (SPEC §6), иначе «понедельник»
@@ -69,11 +70,14 @@ function freshness(s,total,changed){
   return `Снимок ${name}: ${when}, документов ${s.n} · `+(bad.length?`${bad.join(", ")} — открой страницу ${name}, подожди минуту и напиши «ещё раз»`:"свежий");
 }
 /* журнал только дописывается: set — новая строка, update — ответ в строку без ответа */
-function journal(old,writes){
+const isMonday=d=>new Date(d+"T00:00:00Z").getUTCDay()===1;
+function journal(old,writes,live){
   const rows=old.map(r=>({...r})), by=new Map(rows.map(r=>[r.id,r])); let added=0, answered=0;
   for(const w of writes){
     if(w.op==="set"){if(by.has(w.doc_id))throw new Error("строка уже в журнале (второй прогон за день?): "+w.doc_id);
-      const r={id:w.doc_id,...J(w.file_path)};rows.push(r);by.set(r.id,r);added++}
+      const r={id:w.doc_id,...J(w.file_path)};
+      if(!isMonday(r.date)&&live!=="живой")throw new Error("прогон "+r.date+" не за понедельник — он сухой, журнал не пишется; живой прогон в другой день — только по слову Игоря «живой»");
+      rows.push(r);by.set(r.id,r);added++}
     else if(w.op==="update"){const r=by.get(w.doc_id);if(!r)throw new Error("ответ на строку, которой нет в журнале-файле: "+w.doc_id);
       if(r.answer)throw new Error("на строку уже ответили: "+w.doc_id);
       const {answer,final,answeredAt}=w.data;Object.assign(r,{answer,final,answeredAt});answered++}
@@ -264,7 +268,7 @@ if(require.main===module){
     switch(cmd){
       case "db": console.log(JSON.stringify(buildDb(a[0],a[1],a[2]))); break;
       case "svezhest": console.log(freshness(J(a[0]),a[1],a[2])); break;
-      case "journal": {const r=journal(rowsFile(a[0]),J(a[1]));fs.mkdirSync(path.dirname(path.resolve(a[2])),{recursive:true});
+      case "journal": {const r=journal(rowsFile(a[0]),J(a[1]),a[3]);fs.mkdirSync(path.dirname(path.resolve(a[2])),{recursive:true});
         fs.writeFileSync(a[2],"["+r.rows.map(x=>"\n"+JSON.stringify(x)).join(",")+"\n]\n");console.log(JSON.stringify({rows:r.rows.length,added:r.added,answered:r.answered}));break}
       case "in": process.stdout.write(JSON.stringify(stenaIn(a[0]))); break;
       case "mode": console.log(JSON.stringify(mode(a[0],J(a[1])))); break;

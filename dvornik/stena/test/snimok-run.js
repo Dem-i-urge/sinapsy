@@ -25,6 +25,10 @@ const run=(f,...a)=>{const r=cp.spawnSync(process.execPath,[f,...a],{encoding:"u
   const L=J(P("pub/log.json")); W(P("cut.json"),L.slice(1)); run(io,"db",P("snap"),P("cut.json"),P("db2"));
   ok("недописанная строка → ловится",run(io,"verify-log",P("db0"),P("db2"),P("out/log/writes.json")).code===1);
   ok("второй прогон за день → отказ",run(io,"journal",P("pub/log.json"),P("out/log/writes.json"),P("z.json")).code===2);
+  // режим: не понедельник — журнал закрыт, пока нет слова «живой»
+  S.entries({...pos,today:"2026-12-16"},P("wed/log"),{}); const wed=run(io,"journal","-",P("wed/log/writes.json"),P("w.json"));
+  ok("не понедельник → журнал не пишется",wed.code===2&&!fs.existsSync(P("w.json")),wed.err);
+  ok("не понедельник + «живой» → пишется",run(io,"journal","-",P("wed/log/writes.json"),P("w.json"),"живой").code===0);
   // ответы
   const r=S.apply(J(P("out/log/positions.json")),{default:"принял"},"2026-12-21",null); W(P("v/log-writes.json"),r.logWrites);
   ok("ответы легли в файл",run(io,"journal",P("pub/log.json"),P("v/log-writes.json"),P("v/log.json")).out==='{"rows":2,"added":0,"answered":2}'&&J(P("v/log.json")).every(x=>x.answer==="принял"));
